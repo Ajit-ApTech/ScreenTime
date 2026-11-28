@@ -4,7 +4,6 @@ import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -17,13 +16,12 @@ class ChildChipAdapter(
     private val onChildSelect: (ChildChipItem) -> Unit
 ) : RecyclerView.Adapter<ChildChipAdapter.ChildChipViewHolder>() {
 
-    // Internal mutable copy — avoids UnsupportedOperationException
     private val items: MutableList<ChildChipItem> = children.toMutableList()
     private var selectedChildId: String? = if (items.isNotEmpty()) items[0].id else null
 
     class ChildChipViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val tvName: TextView = itemView.findViewById(R.id.tvChildName)
-        val ivOnlineStatus: ImageView = itemView.findViewById(R.id.ivOnlineStatus)
+        val viewStatus: View = itemView.findViewById(R.id.ivOnlineStatus)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChildChipViewHolder {
@@ -38,16 +36,18 @@ class ChildChipAdapter(
 
         holder.tvName.text = child.name
 
-        // Online dot color
-        val statusColor = if (child.isOnline) R.color.status_green else R.color.text_tertiary
-        holder.ivOnlineStatus.setColorFilter(ContextCompat.getColor(context, statusColor))
+        // Online status dot
+        val statusBg = if (child.isOnline) R.drawable.bg_live_dot else R.drawable.bg_pill_neutral
+        holder.viewStatus.setBackgroundResource(statusBg)
 
-        // Chip background: selected = blue, unselected = dark card
-        val bgColor = if (isSelected) R.color.accent_blue else R.color.bg_card
-        holder.itemView.setBackgroundColor(ContextCompat.getColor(context, bgColor))
-
-        val textColor = if (isSelected) R.color.white else R.color.text_primary
-        holder.tvName.setTextColor(ContextCompat.getColor(context, textColor))
+        // Pill background: selected = glowing blue border/fill, unselected = frosted dark pill
+        if (isSelected) {
+            holder.itemView.setBackgroundResource(R.drawable.bg_glass_pill_selected)
+            holder.tvName.setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+        } else {
+            holder.itemView.setBackgroundResource(R.drawable.bg_glass_pill)
+            holder.tvName.setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+        }
 
         holder.itemView.setOnClickListener {
             selectedChildId = child.id

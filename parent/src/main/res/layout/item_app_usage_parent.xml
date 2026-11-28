@@ -4,8 +4,8 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:background="@drawable/bg_app_item_ripple"
-    android:layout_marginBottom="8dp"
-    android:padding="14dp"
+    android:layout_marginBottom="10dp"
+    android:padding="16dp"
     android:clickable="true"
     android:focusable="true">
 
@@ -16,15 +16,24 @@
         android:orientation="horizontal"
         android:gravity="center_vertical">
 
-        <!-- App icon -->
-        <ImageView
-            android:id="@+id/ivAppIcon"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+        <!-- App icon with squircle container -->
+        <FrameLayout
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:layout_marginEnd="14dp"
-            android:adjustViewBounds="true"
-            android:scaleType="centerInside"
-            android:src="@mipmap/ic_launcher" />
+            android:background="@drawable/bg_glass_bar"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/ivAppIcon"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:adjustViewBounds="true"
+                android:scaleType="centerInside"
+                android:src="@mipmap/ic_launcher"
+                android:contentDescription="App Icon" />
+
+        </FrameLayout>
 
         <!-- App name + last used -->
         <LinearLayout
@@ -47,7 +56,7 @@
                 android:id="@+id/tvLastUsed"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -68,14 +77,14 @@
             android:textStyle="bold"
             android:background="@drawable/bg_pill_green" />
 
-        <!-- Chevron -->
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <!-- Subtle Chevron -->
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
             android:layout_marginStart="8dp"
-            android:text="›"
-            android:textColor="@color/text_tertiary"
-            android:textSize="20sp" />
+            android:src="@drawable/ic_chevron_right"
+            android:tint="@color/text_tertiary"
+            android:contentDescription="View details" />
 
     </LinearLayout>
 
@@ -83,18 +92,18 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="12dp"
         android:orientation="vertical">
 
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="4dp"
-            android:background="@color/divider">
+            android:layout_height="5dp"
+            android:background="@drawable/bg_glass_pill">
 
             <View
                 android:id="@+id/viewUsageBar"
                 android:layout_width="0dp"
-                android:layout_height="4dp"
+                android:layout_height="5dp"
                 android:background="@drawable/bg_usage_bar" />
 
         </FrameLayout>

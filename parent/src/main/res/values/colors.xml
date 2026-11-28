@@ -9,45 +9,61 @@
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
 
-    <!-- App Design System -->
-    <!-- Backgrounds -->
-    <color name="bg_primary">#0D0F14</color>
-    <color name="bg_surface">#161A23</color>
-    <color name="bg_card">#1E2330</color>
-    <color name="bg_card_elevated">#252B3B</color>
+    <!-- App Design System (Liquid Glass & Modern Dark) -->
+    <!-- Canvas & Backgrounds -->
+    <color name="bg_primary">#0A0D14</color>
+    <color name="bg_surface">#121622</color>
+    <color name="bg_card">#141926</color>
+    <color name="bg_card_elevated">#1A2133</color>
+    <color name="bg_secondary">#141926</color>
+
+    <!-- Liquid Glass Material Tiers -->
+    <color name="glass_fill_thin">#CC141A29</color>
+    <color name="glass_fill_regular">#E0101524</color>
+    <color name="glass_fill_thick">#F20C101A</color>
+    <color name="glass_border">#2EFFFFFF</color>
+    <color name="glass_border_subtle">#1AFFFFFF</color>
+    <color name="glass_pill_bg">#2626354D</color>
+    <color name="glass_pill_border">#3B4E6B</color>
 
     <!-- Brand / Accent -->
-    <color name="accent_blue">#4D8DF6</color>
+    <color name="accent_blue">#4F8DF7</color>
     <color name="accent_blue_light">#7AAFF9</color>
     <color name="accent_blue_dark">#2B6FD4</color>
-    <color name="accent_indigo">#6C63FF</color>
+    <color name="accent_indigo">#6366F1</color>
+    <color name="accent_cyan">#06B6D4</color>
+
+    <!-- Hero Card Gradient -->
+    <color name="hero_gradient_start">#1B2E60</color>
+    <color name="hero_gradient_mid">#231F6D</color>
+    <color name="hero_gradient_end">#141538</color>
 
     <!-- Status colors -->
-    <color name="status_green">#34C983</color>
-    <color name="status_green_bg">#1A3D2B</color>
+    <color name="status_green">#10B981</color>
+    <color name="status_green_bg">#1A10B981</color>
+    <color name="status_green_border">#3310B981</color>
     <color name="status_orange">#F59E0B</color>
-    <color name="status_orange_bg">#3D2E10</color>
-    <color name="status_red">#EF4444</color>
-    <color name="status_red_bg">#3D1414</color>
+    <color name="status_orange_bg">#1AF59E0B</color>
+    <color name="status_orange_border">#33F59E0B</color>
+    <color name="status_red">#F43F5E</color>
+    <color name="status_red_bg">#1AF43F5E</color>
+    <color name="status_red_border">#33F43F5E</color>
 
-    <!-- Text -->
-    <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#8A94A6</color>
-    <color name="text_tertiary">#4A5568</color>
-    <color name="text_accent">#4D8DF6</color>
+    <!-- Text Hierarchy (WCAG AAA / AA compliant contrast) -->
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_tertiary">#64748B</color>
+    <color name="text_accent">#60A5FA</color>
 
     <!-- Divider / Border -->
-    <color name="divider">#1F2537</color>
-    <color name="border">#2A3145</color>
+    <color name="divider">#1A2234</color>
+    <color name="border">#242D42</color>
 
     <!-- Legacy support -->
-    <color name="blue_500">#4D8DF6</color>
+    <color name="blue_500">#4F8DF7</color>
     <color name="blue_700">#2B6FD4</color>
-    <color name="green_500">#34C983</color>
-    <color name="green_700">#26A069</color>
-
-    <!-- Aliases used by adapters -->
-    <color name="bg_secondary">#1E2330</color>
+    <color name="green_500">#10B981</color>
+    <color name="green_700">#059669</color>
     <color name="orange_500">#F59E0B</color>
-    <color name="red_500">#EF4444</color>
+    <color name="red_500">#F43F5E</color>
 </resources>

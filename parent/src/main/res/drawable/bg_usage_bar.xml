@@ -6,5 +6,5 @@
         android:endColor="@color/accent_indigo"
         android:angle="0"
         android:type="linear" />
-    <corners android:radius="2dp" />
+    <corners android:radius="4dp" />
 </shape>

@@ -1,23 +1,24 @@
 package com.screentime.parent
 
-import android.content.Intent
+import android.app.DatePickerDialog
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.AnimationUtils
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.adapter.FragmentStateAdapter
-import androidx.viewpager2.widget.ViewPager2
-import com.google.android.material.tabs.TabLayout
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayoutMediator
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import android.view.LayoutInflater
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.TextView
-import androidx.core.content.ContextCompat
+import com.google.firebase.firestore.ListenerRegistration
 import com.screentime.parent.adapters.ChildChipAdapter
 import com.screentime.parent.databinding.ActivityParentDashboardBinding
 import com.screentime.parent.fragments.AppUsageFragment
@@ -39,33 +40,48 @@ class ParentDashboardActivity : AppCompatActivity() {
     private val binding get() = _binding!!
 
     private val db = FirebaseFirestore.getInstance()
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val handler = Handler(Looper.getMainLooper())
 
-    private var selectedChildId: String? = null
     private var familyId: String? = null
-    private var allAppSessionsForChild: List<AppSession> = emptyList() // full history for session bottom sheet
+    private var selectedChildId: String? = null
+    private var isSelectedChildOnline = false
 
-    // Keep direct references to fragments (fixes Bug 9 — ViewPager2 tag bridge)
-    private val appUsageFragment = AppUsageFragment()
-    private val callLogFragment   = CallLogFragment()
-    private val messageFragment   = MessageFragment()
-    private val notificationFragment = NotificationFragment()
+    // Real-time Firestore listener registration
+    private var childListenerRegistration: ListenerRegistration? = null
+
+    // Fragment instances
+    private val appUsageFragment by lazy { AppUsageFragment() }
+    private val callLogFragment by lazy { CallLogFragment() }
+    private val messageFragment by lazy { MessageFragment() }
+    private val notificationFragment by lazy { NotificationFragment() }
+
+    // Date Filtering State
+    private val dateKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    private val displayDateFmt = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
     private val timeSdf = SimpleDateFormat("h:mm a", Locale.getDefault())
 
-    // Last sync tracking for the live countdown
+    private var selectedCalendar: Calendar = Calendar.getInstance()
+    private var selectedDateKey: String = dateKeyFmt.format(selectedCalendar.time)
+
+    // Cached raw data from Firestore for the selected child
+    private var rawAppSessions: List<AppSession> = emptyList()
+    private var rawCallLogs: List<Map<*, *>> = emptyList()
+    private var rawMessages: List<Map<*, *>> = emptyList()
+    private var rawNotifications: List<Map<*, *>> = emptyList()
+
+    // Last sync timestamp tracker
     private var lastSyncTime = System.currentTimeMillis()
     private val syncCounterRunnable = object : Runnable {
         override fun run() {
-            val secs = (System.currentTimeMillis() - lastSyncTime) / 1000
-            val label = when {
-                secs < 60   -> "Last synced: ${secs}s ago"
-                secs < 3600 -> "Last synced: ${secs / 60}m ago"
-                else        -> "Last synced: ${secs / 3600}h ago"
-            }
             if (_binding != null) {
-                binding.tvLastSync.text = label
+                val elapsed = (System.currentTimeMillis() - lastSyncTime) / 1000
+                binding.tvLastSync.text = when {
+                    elapsed < 5 -> "Synced just now"
+                    elapsed < 60 -> "Synced ${elapsed}s ago"
+                    else -> "Synced ${elapsed / 60}m ago"
+                }
             }
-            handler.postDelayed(this, 1_000L)
+            handler.postDelayed(this, 1000)
         }
     }
 
@@ -73,7 +89,7 @@ class ParentDashboardActivity : AppCompatActivity() {
     private var liveDotAlpha = 1.0f
     private val liveDotPulseRunnable = object : Runnable {
         override fun run() {
-            liveDotAlpha = if (liveDotAlpha == 1.0f) 0.3f else 1.0f
+            liveDotAlpha = if (liveDotAlpha == 1.0f) 0.35f else 1.0f
             if (_binding != null) {
                 binding.tvLiveStatus.alpha = liveDotAlpha
                 binding.viewLiveDot.alpha = liveDotAlpha
@@ -85,11 +101,8 @@ class ParentDashboardActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Prevent screenshots and screen recording
-        window.setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_SECURE,
-            android.view.WindowManager.LayoutParams.FLAG_SECURE
-        )
+        // Note: Screenshot restriction (FLAG_SECURE) intentionally omitted
+        // so parents can capture and share screen time reports freely.
 
         _binding = ActivityParentDashboardBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -105,7 +118,10 @@ class ParentDashboardActivity : AppCompatActivity() {
             this, LinearLayoutManager.HORIZONTAL, false
         )
 
-        // Setup tabs with direct fragment references (fixes Bug 9)
+        // Date filter controls
+        initDateControls()
+
+        // Setup tabs
         setupTabs()
 
         familyId = intent.getStringExtra("FAMILY_ID")
@@ -125,6 +141,103 @@ class ParentDashboardActivity : AppCompatActivity() {
         loadChildList(initialChildId)
     }
 
+    private fun initDateControls() {
+        updateDateDisplay()
+
+        // Previous Day Button
+        binding.btnPrevDate.setOnClickListener {
+            stepDate(-1)
+        }
+
+        // Next Day Button
+        binding.btnNextDate.setOnClickListener {
+            stepDate(1)
+        }
+
+        // Click on date pill -> Show DatePickerDialog
+        binding.layoutDateSelector.setOnClickListener {
+            showDatePicker()
+        }
+
+        // Quick return to Today
+        binding.btnResetToday.setOnClickListener {
+            selectedCalendar = Calendar.getInstance()
+            selectedDateKey = dateKeyFmt.format(selectedCalendar.time)
+            updateDateDisplay()
+            applyDateFilter()
+        }
+    }
+
+    private fun stepDate(days: Int) {
+        val testCal = selectedCalendar.clone() as Calendar
+        testCal.add(Calendar.DAY_OF_YEAR, days)
+
+        // Cannot view future dates
+        val todayCal = Calendar.getInstance()
+        if (testCal.after(todayCal) && !isSameDay(testCal, todayCal)) {
+            return
+        }
+
+        selectedCalendar = testCal
+        selectedDateKey = dateKeyFmt.format(selectedCalendar.time)
+        updateDateDisplay()
+        applyDateFilter()
+    }
+
+    private fun showDatePicker() {
+        val year = selectedCalendar.get(Calendar.YEAR)
+        val month = selectedCalendar.get(Calendar.MONTH)
+        val day = selectedCalendar.get(Calendar.DAY_OF_MONTH)
+
+        val dpd = DatePickerDialog(this, { _, selYear, selMonth, selDay ->
+            selectedCalendar.set(Calendar.YEAR, selYear)
+            selectedCalendar.set(Calendar.MONTH, selMonth)
+            selectedCalendar.set(Calendar.DAY_OF_MONTH, selDay)
+            selectedDateKey = dateKeyFmt.format(selectedCalendar.time)
+            updateDateDisplay()
+            applyDateFilter()
+        }, year, month, day)
+
+        // Max date is today
+        dpd.datePicker.maxDate = System.currentTimeMillis()
+        dpd.show()
+    }
+
+    private fun updateDateDisplay() {
+        val isToday = isSelectedDateToday()
+        val isYesterday = isSelectedDateYesterday()
+
+        val dateLabel = when {
+            isToday -> "Today · ${displayDateFmt.format(selectedCalendar.time)}"
+            isYesterday -> "Yesterday · ${displayDateFmt.format(selectedCalendar.time)}"
+            else -> displayDateFmt.format(selectedCalendar.time)
+        }
+
+        binding.tvSelectedDate.text = dateLabel
+        binding.btnResetToday.visibility = if (isToday) View.GONE else View.VISIBLE
+
+        // Disable next button if on today
+        binding.btnNextDate.isEnabled = !isToday
+        binding.btnNextDate.alpha = if (isToday) 0.35f else 1.0f
+
+        // Update Hero card title
+        binding.tvHeroTitle.text = if (isToday) "TOTAL SCREEN TIME · TODAY" else "TOTAL SCREEN TIME · ${dateKeyFmt.format(selectedCalendar.time)}"
+    }
+
+    private fun isSelectedDateToday(): Boolean {
+        return isSameDay(selectedCalendar, Calendar.getInstance())
+    }
+
+    private fun isSelectedDateYesterday(): Boolean {
+        val yest = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        return isSameDay(selectedCalendar, yest)
+    }
+
+    private fun isSameDay(c1: Calendar, c2: Calendar): Boolean {
+        return c1.get(Calendar.YEAR) == c2.get(Calendar.YEAR) &&
+               c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
+    }
+
     private fun setupTabs() {
         val pagerAdapter = object : FragmentStateAdapter(this) {
             override fun getItemCount() = 4
@@ -139,7 +252,6 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
         binding.viewPager.adapter = pagerAdapter
-        // Disable swiping so scroll inside RecyclerView works correctly
         binding.viewPager.isUserInputEnabled = true
 
         TabLayoutMediator(binding.tabLayout, binding.viewPager) { tab, position ->
@@ -166,13 +278,11 @@ class ParentDashboardActivity : AppCompatActivity() {
                 }
 
                 if (children.isNotEmpty()) {
-                    // Wire up the ChildChipAdapter (Bug 7 — was never done)
                     val chipAdapter = ChildChipAdapter(this, children) { selected ->
                         updateUIForChild(selected)
                     }
                     binding.rvChildSelector.adapter = chipAdapter
 
-                    // Auto-select initial child or first child
                     val selectedChild = children.find { it.id == initialChildId } ?: children[0]
                     updateUIForChild(selectedChild)
                     binding.tvNoData.visibility = View.GONE
@@ -189,66 +299,53 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private fun updateUIForChild(child: ChildChipItem) {
         selectedChildId = child.id
+        isSelectedChildOnline = child.isOnline
 
-        // Update live card header — show child name in the status label
-        binding.tvLiveStatus.text = if (child.isOnline) "🟢 ${child.name} · Live" else "⚫ ${child.name} · Offline"
+        // Remove previous listener if active
+        childListenerRegistration?.remove()
 
-        // Clear old data
+        // Clear current app display
         binding.tvCurrentApp.text = "Not in use"
         binding.tvSince.text = "—"
         binding.tvTotalScreenTime.text = "0h 0m"
         updateTabTitles(0, 0, 0, 0)
 
-        // Start real-time listener for current app (Firestore live updates)
         val fid = familyId ?: return
-        db.collection("families").document(fid).collection("children").document(child.id)
-            .addSnapshotListener { snapshot, _ ->
-                if (snapshot != null && snapshot.exists() && _binding != null) {
-                    val currentApp = snapshot.get("currentApp") as? Map<*, *>
-                    val lastSeen = snapshot.getLong("lastSeen") ?: 0L
+        // Real-time listener for child document
+        childListenerRegistration = db.collection("families").document(fid)
+            .collection("children").document(child.id)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null || !snapshot.exists() || _binding == null) return@addSnapshotListener
 
+                val lastSeen = snapshot.getLong("lastSeen") ?: 0L
+                isSelectedChildOnline = System.currentTimeMillis() - lastSeen < 60_000L
+
+                // Update current app card if today is selected
+                if (isSelectedDateToday()) {
+                    val currentApp = snapshot.get("currentApp") as? Map<*, *>
                     if (currentApp != null) {
                         val appName = currentApp["appName"] as? String ?: "—"
                         val startTime = (currentApp["startTime"] as? Long) ?: 0L
                         binding.tvCurrentApp.text = appName
-                        val durationSecs = (System.currentTimeMillis() - startTime) / 1000
+                        val durationSecs = maxOf(0L, (System.currentTimeMillis() - startTime) / 1000)
                         binding.tvSince.text = "for ${formatDuration(durationSecs)}"
                     } else {
                         binding.tvCurrentApp.text = "Not in use"
                         binding.tvSince.text = "—"
                     }
-
-                    val isOnline = System.currentTimeMillis() - lastSeen < 60_000L
-                    binding.tvLiveStatus.text = if (isOnline) "Live" else "Offline"
+                    binding.tvCurrentAppLabel.text = "Active App"
+                    binding.tvLiveStatus.text = if (isSelectedChildOnline) "Live" else "Offline"
+                    binding.viewLiveDot.visibility = View.VISIBLE
                 }
-            }
 
-        // One-time read for full stats
-        loadChildStats(child.id)
-    }
-
-    private fun loadChildStats(childId: String) {
-        val fid = familyId ?: return
-        db.collection("families").document(fid).collection("children").document(childId)
-            .get()
-            .addOnSuccessListener { document ->
-                if (document == null || !document.exists() || _binding == null) return@addOnSuccessListener
-
-                val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-
+                // Cache raw data lists
                 @Suppress("UNCHECKED_CAST")
-                val rawSessions  = document.get("appSessions")   as? List<Map<*, *>> ?: emptyList()
-                val rawCallLogs  = document.get("callLogs")      as? List<Map<*, *>> ?: emptyList()
-                val rawMessages  = document.get("messages")      as? List<Map<*, *>> ?: emptyList()
-                val rawNotifs    = document.get("notifications")  as? List<Map<*, *>> ?: emptyList()
+                val rawSessions = snapshot.get("appSessions") as? List<Map<*, *>> ?: emptyList()
+                rawCallLogs = snapshot.get("callLogs") as? List<Map<*, *>> ?: emptyList()
+                rawMessages = snapshot.get("messages") as? List<Map<*, *>> ?: emptyList()
+                rawNotifications = snapshot.get("notifications") as? List<Map<*, *>> ?: emptyList()
 
-                // Filter calls/messages/notifs to today only
-                val todayCalls    = rawCallLogs.filter { (it["date"] as? String) == today }
-                val todayMessages = rawMessages.filter { (it["date"] as? String) == today }
-                val todayNotifs   = rawNotifs.filter { (it["date"] as? String) == today }
-
-                // Parse ALL app sessions across ALL dates — the chart will show full history
-                val allAppSessions = rawSessions.mapNotNull { map ->
+                rawAppSessions = rawSessions.mapNotNull { map ->
                     @Suppress("UNCHECKED_CAST")
                     val rawEntries = map["sessions"] as? List<Map<*, *>> ?: emptyList()
                     val sessionEntries = rawEntries.map { e ->
@@ -260,72 +357,149 @@ class ParentDashboardActivity : AppCompatActivity() {
                     }.sortedBy { it.startTime }
 
                     AppSession(
-                        appName           = map["appName"] as? String ?: return@mapNotNull null,
-                        packageName       = map["packageName"] as? String ?: "",
-                        totalTimeSeconds  = (map["totalTimeSeconds"] as? Long) ?: 0L,
-                        date              = map["date"] as? String ?: today,
+                        appName = map["appName"] as? String ?: return@mapNotNull null,
+                        packageName = map["packageName"] as? String ?: "",
+                        totalTimeSeconds = (map["totalTimeSeconds"] as? Long) ?: 0L,
+                        date = map["date"] as? String ?: selectedDateKey,
                         lastUsedTimestamp = (map["lastUsedTimestamp"] as? Long) ?: 0L,
-                        sessions          = sessionEntries
+                        sessions = sessionEntries
                     )
                 }
 
-                // KPI — today's total screen time
-                val todaySessions = allAppSessions.filter { it.date == today }
-                val totalSecs = todaySessions.sumOf { it.totalTimeSeconds }
-                binding.tvTotalScreenTime.text = formatDuration(totalSecs)
-
-                updateTabTitles(todaySessions.size, todayCalls.size, todayMessages.size, todayNotifs.size)
                 lastSyncTime = System.currentTimeMillis()
-
-                val callRecordModels = todayCalls.mapNotNull { map ->
-                    CallRecord(
-                        contactName     = map["contactName"] as? String ?: "Unknown",
-                        phoneNumber     = map["phoneNumber"] as? String ?: "",
-                        type            = map["type"] as? String ?: "",
-                        durationSeconds = ((map["durationSeconds"] as? Long) ?: 0L).toInt(),
-                        timestamp       = (map["timestamp"] as? Long) ?: 0L,
-                        date            = today
-                    )
-                }.sortedByDescending { it.timestamp }
-
-                val messageModels = todayMessages.mapNotNull { map ->
-                    MessageRecord(
-                        contactName   = map["contactName"] as? String ?: "Unknown",
-                        phoneNumber   = map["phoneNumber"] as? String ?: "",
-                        type          = map["type"] as? String ?: "",
-                        messageLength = ((map["messageLength"] as? Long) ?: 0L).toInt(),
-                        timestamp     = (map["timestamp"] as? Long) ?: 0L,
-                        date          = today
-                    )
-                }.sortedByDescending { it.timestamp }
-
-                val notifModels = todayNotifs.mapNotNull { map ->
-                    NotificationRecord(
-                        appName   = map["appName"] as? String ?: "Unknown",
-                        title     = map["title"] as? String ?: "",
-                        text      = map["text"] as? String ?: "",
-                        timestamp = (map["timestamp"] as? Long) ?: 0L,
-                        date      = today
-                    )
-                }.sortedByDescending { it.timestamp }
-
-                // Pass ALL sessions to fragment (chart uses full history, list shows today)
-                allAppSessionsForChild = allAppSessions
-                appUsageFragment.updateAppSessions(allAppSessions)
-                callLogFragment.updateCallLogs(callRecordModels)
-                messageFragment.updateMessages(messageModels)
-                notificationFragment.updateNotifications(notifModels)
-
-                binding.btnRefresh.isEnabled = true
+                applyDateFilter()
             }
     }
 
+    private fun applyDateFilter() {
+        if (_binding == null) return
+
+        val filter = selectedDateKey
+        val isToday = isSelectedDateToday()
+
+        // 1. Filter app sessions matching the selected date
+        val filteredSessions = rawAppSessions.filter { s ->
+            s.date == filter ||
+            (s.lastUsedTimestamp > 0 && dateKeyFmt.format(Date(s.lastUsedTimestamp)) == filter) ||
+            s.sessions.any { entry -> entry.startTime > 0 && dateKeyFmt.format(Date(entry.startTime)) == filter }
+        }
+
+        // 2. Filter call logs
+        val filteredCalls = rawCallLogs.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
+                CallRecord(
+                    contactName = map["contactName"] as? String ?: "Unknown",
+                    phoneNumber = map["phoneNumber"] as? String ?: "",
+                    type = map["type"] as? String ?: "",
+                    durationSeconds = ((map["durationSeconds"] as? Long) ?: 0L).toInt(),
+                    timestamp = timestamp,
+                    date = date
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+
+        // 3. Filter messages
+        val filteredMessages = rawMessages.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
+                MessageRecord(
+                    contactName = map["contactName"] as? String ?: "Unknown",
+                    phoneNumber = map["phoneNumber"] as? String ?: "",
+                    type = map["type"] as? String ?: "",
+                    messageLength = ((map["messageLength"] as? Long) ?: 0L).toInt(),
+                    timestamp = timestamp,
+                    date = date
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+
+        // 4. Filter notifications
+        val filteredNotifications = rawNotifications.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
+                NotificationRecord(
+                    appName = map["appName"] as? String ?: "Unknown",
+                    title = map["title"] as? String ?: "",
+                    text = map["text"] as? String ?: "",
+                    timestamp = timestamp,
+                    date = date
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+
+        // KPI — Total screen time for filtered date
+        val totalSecs = filteredSessions.sumOf { it.totalTimeSeconds }
+        binding.tvTotalScreenTime.text = formatDuration(totalSecs)
+
+        // Status badge based on hours
+        val hours = totalSecs / 3600
+        when {
+            hours < 1 -> {
+                binding.tvUsageStatusPill.text = "Light Use"
+                binding.tvUsageStatusPill.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+                binding.tvUsageStatusPill.setBackgroundResource(R.drawable.bg_pill_green)
+            }
+            hours < 2 -> {
+                binding.tvUsageStatusPill.text = "Moderate"
+                binding.tvUsageStatusPill.setTextColor(ContextCompat.getColor(this, R.color.status_orange))
+                binding.tvUsageStatusPill.setBackgroundResource(R.drawable.bg_pill_orange)
+            }
+            else -> {
+                binding.tvUsageStatusPill.text = "Heavy Screen Time"
+                binding.tvUsageStatusPill.setTextColor(ContextCompat.getColor(this, R.color.status_red))
+                binding.tvUsageStatusPill.setBackgroundResource(R.drawable.bg_pill_red)
+            }
+        }
+
+        // Live vs Historical view state
+        if (!isToday) {
+            binding.tvLiveStatus.text = "Historical"
+            binding.viewLiveDot.visibility = View.GONE
+            binding.tvCurrentAppLabel.text = "Summary"
+            val topApp = filteredSessions.maxByOrNull { it.totalTimeSeconds }
+            binding.tvCurrentApp.text = if (topApp != null) "Top: ${topApp.appName}" else "No activity"
+            binding.tvSince.text = "${filteredSessions.size} apps"
+        }
+
+        // Update tab titles with counts for this specific date
+        updateTabTitles(
+            filteredSessions.size,
+            filteredCalls.size,
+            filteredMessages.size,
+            filteredNotifications.size
+        )
+
+        // Pass filtered data down to fragments
+        appUsageFragment.updateAppSessions(filteredSessions)
+        callLogFragment.updateCallLogs(filteredCalls)
+        messageFragment.updateMessages(filteredMessages)
+        notificationFragment.updateNotifications(filteredNotifications)
+
+        binding.btnRefresh.isEnabled = true
+    }
+
     private fun triggerRefresh() {
-        val childId = selectedChildId ?: return
+        val child = selectedChildId ?: return
         binding.btnRefresh.isEnabled = false
         val spinAnim = AnimationUtils.loadAnimation(this, R.anim.rotate_refresh)
         binding.btnRefresh.startAnimation(spinAnim)
-        loadChildStats(childId)
+
+        val fid = familyId ?: return
+        db.collection("families").document(fid).collection("children").document(child)
+            .get()
+            .addOnSuccessListener {
+                binding.btnRefresh.clearAnimation()
+                binding.btnRefresh.isEnabled = true
+                applyDateFilter()
+            }
+            .addOnFailureListener {
+                binding.btnRefresh.clearAnimation()
+                binding.btnRefresh.isEnabled = true
+            }
     }
 
     private fun updateTabTitles(appCount: Int, callCount: Int, msgCount: Int, notifCount: Int) {
@@ -339,21 +513,25 @@ class ParentDashboardActivity : AppCompatActivity() {
     }
 
     private fun formatDuration(totalSeconds: Long): String {
-        val hours   = totalSeconds / 3600
+        val hours = totalSeconds / 3600
         val minutes = (totalSeconds % 3600) / 60
         return when {
-            hours > 0   -> "${hours}h ${minutes}m"
+            hours > 0 -> "${hours}h ${minutes}m"
             minutes > 0 -> "${minutes}m"
-            else        -> "< 1m"
+            else -> "< 1m"
         }
     }
 
+    /** Shows the frosted liquid-glass bottom sheet with detailed app inspection */
     private fun showAppDetailBottomSheet(app: AppSession) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = BottomSheetDialog(this, R.style.BottomSheetDialogTheme)
         val view = layoutInflater.inflate(R.layout.bottom_sheet_app_detail, null)
         dialog.setContentView(view)
 
-        // App icon with safe fallback
+        val allDatesForApp = rawAppSessions.filter { it.packageName == app.packageName }
+        val allTimeSecs = allDatesForApp.sumOf { it.totalTimeSeconds }
+
+        // App icon
         val ivIcon = view.findViewById<ImageView>(R.id.bsIvAppIcon)
         try {
             ivIcon.setImageDrawable(packageManager.getApplicationIcon(app.packageName))
@@ -361,42 +539,27 @@ class ParentDashboardActivity : AppCompatActivity() {
             ivIcon.setImageResource(android.R.drawable.sym_def_app_icon)
         }
 
+        // App Name and package
         view.findViewById<TextView>(R.id.bsTvAppName).text = app.appName
         view.findViewById<TextView>(R.id.bsTvPackageName).text = app.packageName
 
-        // Gather ALL sessions for this app across all dates
-        val allDatesForApp = allAppSessionsForChild
-            .filter { it.packageName == app.packageName }
-            .sortedByDescending { it.date }
-
-        val allTimeSecs = allDatesForApp.sumOf { it.totalTimeSeconds }
+        // Total time
         view.findViewById<TextView>(R.id.bsTvTotalTime).text = formatDuration(allTimeSecs)
 
-        // Last used (exact time)
+        // Last used timestamp
         val lastUsedText = if (app.lastUsedTimestamp > 0) {
             timeSdf.format(Date(app.lastUsedTimestamp))
         } else "--"
         view.findViewById<TextView>(R.id.bsTvLastUsed).text = lastUsedText
 
-        // Real session count across all dates
-        val totalRealSessions = allDatesForApp.sumOf { it.sessions.size }
-        val sessionCountText = if (totalRealSessions > 0) {
-            "$totalRealSessions session${if (totalRealSessions != 1) "s" else ""} (all time)"
-        } else {
-            val estimated = if (app.totalTimeSeconds > 0) maxOf(1, (app.totalTimeSeconds / 300).toInt()) else 0
-            "~$estimated session${if (estimated != 1) "s" else ""} (est.)"
-        }
-        view.findViewById<TextView>(R.id.bsTvSessionCount).text = sessionCountText
-
-        // First opened: either first real session start or estimate
-        val firstRealEntry = allDatesForApp.lastOrNull()?.sessions?.firstOrNull()
-        val firstOpenedText = if (firstRealEntry != null && firstRealEntry.startTime > 0) {
-            timeSdf.format(Date(firstRealEntry.startTime)) + " · ${allDatesForApp.lastOrNull()?.date ?: ""}" 
-        } else if (app.lastUsedTimestamp > 0 && app.totalTimeSeconds > 0) {
+        // Estimated first opened
+        val firstOpenedText = if (app.lastUsedTimestamp > 0 && app.totalTimeSeconds > 0) {
             val est = app.lastUsedTimestamp - (app.totalTimeSeconds * 1000)
             val startOfDay = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
             }.timeInMillis
             timeSdf.format(Date(maxOf(est, startOfDay))) + " (est.)"
         } else "--"
@@ -423,7 +586,7 @@ class ParentDashboardActivity : AppCompatActivity() {
             }
         }
 
-        // Session history RecyclerView (real sessions grouped by date)
+        // Session history RecyclerView
         val rvSessions = view.findViewById<RecyclerView>(R.id.bsRvSessions)
         val tvNoSessions = view.findViewById<TextView>(R.id.bsTvNoSessions)
 
@@ -490,7 +653,7 @@ class ParentDashboardActivity : AppCompatActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             return if (viewType == 0) {
                 val tv = TextView(parent.context).apply {
-                    setPadding(0, 28, 0, 8)
+                    setPadding(0, 24, 0, 8)
                     textSize = 12f
                     setTextColor(ContextCompat.getColor(parent.context, R.color.text_secondary))
                     setTypeface(null, android.graphics.Typeface.BOLD)
@@ -514,14 +677,14 @@ class ParentDashboardActivity : AppCompatActivity() {
                     (holder as EntryVH).apply {
                         tvRange.text = "${timeFmt.format(Date(item.entry.startTime))} – ${timeFmt.format(Date(item.entry.endTime))}"
                         val s = item.entry.durationSeconds
-                        tvDur.text = if (s >= 3600) "${s/3600}h ${(s%3600)/60}m" else if (s >= 60) "${s/60}m" else "${s}s"
+                        tvDur.text = if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else if (s >= 60) "${s / 60}m" else "${s}s"
                     }
                 }
                 is SessionItem.Legacy -> {
                     (holder as EntryVH).apply {
                         tvRange.text = "Last used at ${item.lastUsedStr}  (legacy data)"
                         val s = item.totalSecs
-                        tvDur.text = if (s >= 3600) "${s/3600}h ${(s%3600)/60}m" else if (s >= 60) "${s/60}m" else "${s}s"
+                        tvDur.text = if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else if (s >= 60) "${s / 60}m" else "${s}s"
                     }
                 }
             }
@@ -532,6 +695,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        childListenerRegistration?.remove()
         handler.removeCallbacks(liveDotPulseRunnable)
         handler.removeCallbacks(syncCounterRunnable)
         _binding = null

@@ -4,34 +4,32 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.screentime.parent.R
-import com.screentime.parent.adapters.AppUsageAdapter
-import com.screentime.parent.databinding.FragmentAppUsageBinding
-import com.screentime.parent.models.AppSession
 import com.github.mikephil.charting.components.XAxis
 import com.github.mikephil.charting.data.BarData
 import com.github.mikephil.charting.data.BarDataSet
 import com.github.mikephil.charting.data.BarEntry
 import com.github.mikephil.charting.formatter.IndexAxisValueFormatter
-import androidx.core.content.ContextCompat
+import com.screentime.parent.R
+import com.screentime.parent.adapters.AppUsageAdapter
+import com.screentime.parent.databinding.FragmentAppUsageBinding
+import com.screentime.parent.models.AppSession
 
 class AppUsageFragment : Fragment() {
 
     private var _binding: FragmentAppUsageBinding? = null
     private val binding get() = _binding!!
 
-    // Buffer data in case activity delivers it before the view is created
     private var pendingSessions: List<AppSession> = emptyList()
-
     var onAppClicked: ((AppSession) -> Unit)? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
-    ): View? {
+    ): View {
         _binding = FragmentAppUsageBinding.inflate(inflater, container, false)
         return binding.root
     }
@@ -54,18 +52,24 @@ class AppUsageFragment : Fragment() {
             setDrawBarShadow(false)
             legend.isEnabled = false
             setScaleEnabled(false)
+            setTouchEnabled(false)
             
             xAxis.apply {
                 position = XAxis.XAxisPosition.BOTTOM
                 setDrawGridLines(false)
+                setDrawAxisLine(false)
                 granularity = 1f
                 textColor = ContextCompat.getColor(requireContext(), R.color.text_secondary)
+                textSize = 11f
             }
             
             axisLeft.apply {
                 setDrawGridLines(true)
+                gridColor = ContextCompat.getColor(requireContext(), R.color.divider)
+                setDrawAxisLine(false)
                 axisMinimum = 0f
-                textColor = ContextCompat.getColor(requireContext(), R.color.text_secondary)
+                textColor = ContextCompat.getColor(requireContext(), R.color.text_tertiary)
+                textSize = 10f
             }
             axisRight.isEnabled = false
         }
@@ -96,33 +100,37 @@ class AppUsageFragment : Fragment() {
     }
 
     private fun populateChart(sessions: List<AppSession>) {
-        // Take top 5 apps for chart to avoid crowding
         val topSessions = sessions.sortedByDescending { it.totalTimeSeconds }.take(5)
+        if (topSessions.isEmpty()) {
+            binding.chartContainer.visibility = View.GONE
+            return
+        }
         
         val entries = ArrayList<BarEntry>()
         val labels = ArrayList<String>()
         
         for (i in topSessions.indices) {
             val session = topSessions[i]
-            // Convert seconds to hours for display
             val hours = session.totalTimeSeconds / 3600f
-            entries.add(BarEntry(i.toFloat(), hours))
+            entries.add(BarEntry(i.toFloat(), maxOf(0.05f, hours)))
             
-            // Truncate name
             val name = if (session.appName.length > 8) session.appName.substring(0, 8) + ".." else session.appName
             labels.add(name)
         }
         
-        val dataSet = BarDataSet(entries, "Usage (Hours)")
-        dataSet.color = ContextCompat.getColor(requireContext(), R.color.accent_blue)
-        dataSet.valueTextColor = ContextCompat.getColor(requireContext(), R.color.text_primary)
-        dataSet.valueTextSize = 10f
+        val dataSet = BarDataSet(entries, "Usage (Hours)").apply {
+            color = ContextCompat.getColor(requireContext(), R.color.accent_blue)
+            valueTextColor = ContextCompat.getColor(requireContext(), R.color.text_primary)
+            valueTextSize = 10f
+        }
         
-        val barData = BarData(dataSet)
-        barData.barWidth = 0.5f
+        val barData = BarData(dataSet).apply {
+            barWidth = 0.45f
+        }
         
         binding.barChart.data = barData
         binding.barChart.xAxis.valueFormatter = IndexAxisValueFormatter(labels)
+        binding.barChart.animateY(600)
         binding.barChart.invalidate()
     }
 

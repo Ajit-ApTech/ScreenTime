@@ -1,5 +1,7 @@
 package com.screentime.parent
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -8,7 +10,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.firebase.auth.FirebaseAuth
@@ -53,6 +57,17 @@ class FamilyDashboardActivity : AppCompatActivity() {
             startActivity(intent)
             finish()
         }
+
+        // Tap invite code to copy to clipboard
+        binding.tvInviteCode.setOnClickListener {
+            val code = binding.tvInviteCode.text.toString().trim()
+            if (code.isNotEmpty() && code != "------") {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = ClipData.newPlainText("Family Invite Code", code)
+                clipboard.setPrimaryClip(clip)
+                Toast.makeText(this, "Invite code copied to clipboard!", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun loadFamilyData() {
@@ -76,16 +91,16 @@ class FamilyDashboardActivity : AppCompatActivity() {
             .addSnapshotListener { snapshots, error ->
                 binding.progressBar.visibility = View.GONE
                 if (error != null) {
-                    binding.tvNoChildren.visibility = View.VISIBLE
+                    binding.layoutNoChildren.visibility = View.VISIBLE
                     binding.tvNoChildren.text = "Error loading devices: ${error.message}"
                     return@addSnapshotListener
                 }
 
                 if (snapshots == null || snapshots.isEmpty) {
-                    binding.tvNoChildren.visibility = View.VISIBLE
+                    binding.layoutNoChildren.visibility = View.VISIBLE
                     binding.rvChildren.visibility = View.GONE
                 } else {
-                    binding.tvNoChildren.visibility = View.GONE
+                    binding.layoutNoChildren.visibility = View.GONE
                     binding.rvChildren.visibility = View.VISIBLE
 
                     val children = snapshots.map { doc ->
@@ -100,53 +115,60 @@ class FamilyDashboardActivity : AppCompatActivity() {
     }
 }
 
-// ── RecyclerView Adapter ──────────────────────────────────────────────────────
+// ── Internal Adapter ──────────────────────────────────────────────────────────
 
 class ChildDeviceAdapter(
-    private val onChildClick: (ChildChipItem) -> Unit
+    private val onItemClick: (ChildChipItem) -> Unit
 ) : RecyclerView.Adapter<ChildDeviceAdapter.ViewHolder>() {
 
     private var items: List<ChildChipItem> = emptyList()
 
+    fun submitList(newItems: List<ChildChipItem>) {
+        items = newItems
+        notifyDataSetChanged()
+    }
+
     class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val tvName: TextView = view.findViewById(R.id.tvChildName)
         val tvLastSeen: TextView = view.findViewById(R.id.tvLastSeen)
-        val viewStatus: View = view.findViewById(R.id.viewStatusDot)
-        val ivIcon: ImageView = view.findViewById(R.id.ivDeviceIcon)
+        val viewStatusDot: View = view.findViewById(R.id.viewStatusDot)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-        val view = LayoutInflater.from(parent.context).inflate(R.layout.item_child_device, parent, false)
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_child_device, parent, false)
         return ViewHolder(view)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        val child = items[position]
-        holder.tvName.text = child.name
+        val item = items[position]
+        holder.tvName.text = item.name
 
-        if (child.isOnline) {
-            holder.tvLastSeen.text = "Active Now"
-            holder.viewStatus.setBackgroundResource(R.drawable.bg_pill_green)
+        if (item.isOnline) {
+            holder.tvLastSeen.text = "Online now"
+            holder.tvLastSeen.setTextColor(ContextCompat.getColor(holder.itemView.context, R.color.status_green))
+            holder.viewStatusDot.setBackgroundResource(R.drawable.bg_live_dot)
         } else {
-            val minutesAgo = (System.currentTimeMillis() - child.lastSeen) / 60_000L
-            val lastSeenText = when {
-                child.lastSeen == 0L -> "Never seen"
-                minutesAgo < 1 -> "Active just now"
-                minutesAgo < 60 -> "Active ${minutesAgo}m ago"
-                minutesAgo < 1440 -> "Active ${minutesAgo / 60}h ago"
-                else -> "Active ${minutesAgo / 1440}d ago"
-            }
-            holder.tvLastSeen.text = lastSeenText
-            holder.viewStatus.setBackgroundResource(R.drawable.bg_pill_neutral)
+            val lastSeenStr = formatTimeAgo(item.lastSeen)
+            holder.tvLastSeen.text = "Offline · Last active $lastSeenStr"
+            holder.tvLastSeen.setTextColor(ContextCompat.getColor(holder.itemView.context, R.color.text_secondary))
+            holder.viewStatusDot.setBackgroundResource(R.drawable.bg_pill_neutral)
         }
 
-        holder.itemView.setOnClickListener { onChildClick(child) }
+        holder.itemView.setOnClickListener { onItemClick(item) }
     }
 
     override fun getItemCount() = items.size
 
-    fun submitList(newItems: List<ChildChipItem>) {
-        items = newItems
-        notifyDataSetChanged()
+    private fun formatTimeAgo(timestampMs: Long): String {
+        if (timestampMs <= 0) return "never"
+        val diffMs = System.currentTimeMillis() - timestampMs
+        val diffSec = diffMs / 1000
+        return when {
+            diffSec < 60 -> "just now"
+            diffSec < 3600 -> "${diffSec / 60}m ago"
+            diffSec < 86400 -> "${diffSec / 3600}h ago"
+            else -> "${diffSec / 86400}d ago"
+        }
     }
 }
