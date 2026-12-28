@@ -50,7 +50,12 @@ class AppUsageHelper(private val context: Context) {
 
         android.util.Log.d("AppUsageHelper", "Querying exact events from $todayStart to $now")
 
-        val events = usageStatsManager.queryEvents(todayStart, now)
+        val events = try {
+            usageStatsManager.queryEvents(todayStart, now)
+        } catch (e: Exception) {
+            android.util.Log.e("AppUsageHelper", "queryEvents failed: ${e.message}")
+            return emptyList()
+        }
 
         // Track accumulated totals
         val usageMap = mutableMapOf<String, Long>()           // packageName -> total ms
@@ -79,7 +84,8 @@ class AppUsageHelper(private val context: Context) {
                     startTimes[packageName] = event.timeStamp
                     lastUsedMap[packageName] = event.timeStamp
                 }
-                UsageEvents.Event.ACTIVITY_PAUSED -> {
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
                     val startTime = startTimes.remove(packageName)
 
                     val activeStart = if (startTime != null) {
@@ -96,7 +102,6 @@ class AppUsageHelper(private val context: Context) {
                     android.util.Log.d("AppUsageHelper", "PAUSE for $packageName: duration=${duration}ms")
                     if (duration in 1..86_400_000L) {
                         usageMap[packageName] = (usageMap[packageName] ?: 0L) + duration
-                        // Record this as an individual session entry
                         sessionEntriesMap.getOrPut(packageName) { mutableListOf() }.add(
                             AppSessionEntry(
                                 startTime = activeStart,
@@ -107,6 +112,24 @@ class AppUsageHelper(private val context: Context) {
                     } else {
                         android.util.Log.d("AppUsageHelper", "INVALID DURATION for $packageName: duration=$duration")
                     }
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN -> {
+                    // Close all open sessions when screen turns off or locks (prevents inflated Samsung usage)
+                    for ((openPkg, openStart) in startTimes.toMap()) {
+                        val duration = event.timeStamp - openStart
+                        if (duration in 1..86_400_000L) {
+                            usageMap[openPkg] = (usageMap[openPkg] ?: 0L) + duration
+                            sessionEntriesMap.getOrPut(openPkg) { mutableListOf() }.add(
+                                AppSessionEntry(
+                                    startTime = openStart,
+                                    endTime = event.timeStamp,
+                                    durationSeconds = duration / 1000
+                                )
+                            )
+                        }
+                    }
+                    startTimes.clear()
                 }
             }
         }
@@ -212,7 +235,12 @@ class AppUsageHelper(private val context: Context) {
         // Only need a short lookback window for current foreground app. Using todayStart for consistency.
         val todayStart = getStartOfDay(now)
 
-        val events = usageStatsManager.queryEvents(todayStart, now)
+        val events = try {
+            usageStatsManager.queryEvents(todayStart, now)
+        } catch (e: Exception) {
+            android.util.Log.e("AppUsageHelper", "queryEvents failed: ${e.message}")
+            return null
+        }
         var currentForegroundPackage: String? = null
         var lastResumeTime = 0L
 
@@ -285,7 +313,9 @@ class AppUsageHelper(private val context: Context) {
         val launcherKeywords = listOf(
             "launcher", "nexuslauncher", "trebuchet", "quickstep",
             "home", "zerolauncher", "novaLauncher", "miuihome",
-            "com.sec.android.app.launcher", "com.huawei.android.launcher"
+            "com.sec.android.app.launcher", "com.huawei.android.launcher",
+            "com.sec.android.app.lock", "com.samsung.android.app.aodservice",
+            "com.miui.home", "com.oppo.launcher", "com.vivo.launcher"
         )
         if (launcherKeywords.any { packageName.contains(it, ignoreCase = true) }) return true
 

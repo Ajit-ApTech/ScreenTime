@@ -1,23 +1,43 @@
 package com.screentime.kids
 
-import android.app.*
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.CallLog
+import android.provider.Telephony
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.screentime.kids.helpers.*
-import com.screentime.kids.models.*
+import com.google.firebase.firestore.ListenerRegistration
+import com.screentime.kids.helpers.AppUsageHelper
+import com.screentime.kids.helpers.CallLogHelper
+import com.screentime.kids.helpers.ChildLocalStore
+import com.screentime.kids.helpers.FirebaseHelper
+import com.screentime.kids.helpers.MessageHelper
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class MonitorForegroundService : android.app.Service() {
 
-    // Initialize handler at field level so it's always available
     private val handler = Handler(Looper.getMainLooper())
-    private val syncIntervalMs = 30_000L // 30 seconds
-    private val prefs by lazy { getSharedPreferences("screentime_prefs", Context.MODE_PRIVATE) }
+    private val syncIntervalMs = 30_000L
+    private val dateKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+
+    private lateinit var notificationManager: NotificationManager
+    private lateinit var localStore: ChildLocalStore
+    private lateinit var firebaseHelper: FirebaseHelper
+    private var historyRequestListener: ListenerRegistration? = null
+    private var callLogObserver: ContentObserver? = null
+    private var smsObserver: ContentObserver? = null
 
     private val syncRunnable = object : Runnable {
         override fun run() {
@@ -26,29 +46,198 @@ class MonitorForegroundService : android.app.Service() {
         }
     }
 
-    private lateinit var notificationManager: NotificationManager
-
     override fun onCreate() {
         super.onCreate()
-        notificationManager = getSystemService(android.content.Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        localStore = ChildLocalStore(this)
+        firebaseHelper = FirebaseHelper(this)
+
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
-        // Start syncing immediately on create
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
+        } catch (e: Exception) {
+            Log.e("MonitorService", "startForeground failed: ${e.message}")
+            stopSelf()
+            return
+        }
+
+        // Backfill last 7 days locally on a background thread so multi-day history is preserved
+        Thread {
+            backfillRecentDays()
+            localStore.pruneOldDays(30)
+        }.start()
+
+        registerContentObservers()
+        attachHistoryRequestListener()
         handler.post(syncRunnable)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // If service is restarted, the runnable is already scheduled from onCreate.
-        // Just ensure it's running (avoid double-posting).
+        if (historyRequestListener == null) {
+            attachHistoryRequestListener()
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(syncRunnable)
+        historyRequestListener?.remove()
+        historyRequestListener = null
+        callLogObserver?.let { contentResolver.unregisterContentObserver(it) }
+        smsObserver?.let { contentResolver.unregisterContentObserver(it) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun attachHistoryRequestListener() {
+        historyRequestListener?.remove()
+        historyRequestListener = firebaseHelper.listenForHistoryRequests { requestId, requestedDate ->
+            Thread {
+                if (requestedDate == FirebaseHelper.REQUEST_DELETED_EVENTS) {
+                    val deleted = localStore.loadDeletedEvents()
+                    firebaseHelper.respondToHistoryRequest(requestId, requestedDate, null, deleted)
+                } else {
+                    val snap = localStore.loadDay(requestedDate)
+                    firebaseHelper.respondToHistoryRequest(requestId, requestedDate, snap, emptyList())
+                }
+            }.start()
+        }
+    }
+
+    private fun registerContentObservers() {
+        try {
+            callLogObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    Thread { snapshotTodayCallsAndMessages() }.start()
+                }
+            }
+            contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, callLogObserver!!)
+        } catch (e: Exception) {
+            android.util.Log.w("MonitorService", "CallLog observer failed: ${e.message}")
+        }
+
+        try {
+            smsObserver = object : ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    Thread { snapshotTodayCallsAndMessages() }.start()
+                }
+            }
+            contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver!!)
+        } catch (e: Exception) {
+            android.util.Log.w("MonitorService", "SMS observer failed: ${e.message}")
+        }
+    }
+
+    private fun backfillRecentDays() {
+        val callLogHelper = CallLogHelper(this)
+        val messageHelper = MessageHelper(this)
+        val now = System.currentTimeMillis()
+        val weekAgo = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -7)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        callLogHelper.getCallLogsForDateRange(weekAgo, now)?.let { allCalls ->
+            allCalls.groupBy { it.date }.forEach { (dateKey, calls) ->
+                localStore.saveCallsWithDeletionCheck(dateKey, calls, allowDeletionDiff = false)
+            }
+        }
+
+        messageHelper.getMessagesForDateRange(weekAgo, now)?.let { allMsgs ->
+            allMsgs.groupBy { it.date }.forEach { (dateKey, msgs) ->
+                localStore.saveMessagesWithDeletionCheck(dateKey, msgs, allowDeletionDiff = false)
+            }
+        }
+    }
+
+    private fun snapshotTodayCallsAndMessages() {
+        val now = System.currentTimeMillis() + 60_000L
+        val weekAgo = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -7)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val callLogHelper = CallLogHelper(this)
+        val messageHelper = MessageHelper(this)
+
+        // Check deletions across the last 7 days (not just today!)
+        val liveCalls = callLogHelper.getCallLogsForDateRange(weekAgo, now)
+        if (liveCalls != null) {
+            val groupedCalls = liveCalls.groupBy { it.date }
+            val savedDates = localStore.getAvailableDates()
+            val cutoffKey = dateKeyFmt.format(Date(weekAgo))
+            val datesToCheck = (groupedCalls.keys + savedDates.filter { it >= cutoffKey }).toSet()
+            for (dateKey in datesToCheck) {
+                localStore.saveCallsWithDeletionCheck(dateKey, groupedCalls[dateKey].orEmpty(), allowDeletionDiff = true)
+            }
+        }
+
+        val liveMsgs = messageHelper.getMessagesForDateRange(weekAgo, now)
+        if (liveMsgs != null) {
+            val groupedMsgs = liveMsgs.groupBy { it.date }
+            val savedDates = localStore.getAvailableDates()
+            val cutoffKey = dateKeyFmt.format(Date(weekAgo))
+            val datesToCheck = (groupedMsgs.keys + savedDates.filter { it >= cutoffKey }).toSet()
+            for (dateKey in datesToCheck) {
+                localStore.saveMessagesWithDeletionCheck(dateKey, groupedMsgs[dateKey].orEmpty(), allowDeletionDiff = true)
+            }
+        }
+    }
+
+    private fun syncData() {
+        Thread {
+            if (historyRequestListener == null) {
+                handler.post { attachHistoryRequestListener() }
+            }
+
+            val appUsageHelper = AppUsageHelper(this)
+            val callLogHelper = CallLogHelper(this)
+            val messageHelper = MessageHelper(this)
+
+            val childName = firebaseHelper.getChildName() ?: ""
+            val todayKey = dateKeyFmt.format(Date())
+            val todayStart = startOfTodayMillis()
+            val now = System.currentTimeMillis() + 60_000L
+
+            // 1. Capture & save today's app sessions locally
+            val todayAppSessions = appUsageHelper.getTodayAppSessions()
+            val currentApp = appUsageHelper.getCurrentForegroundApp()
+            localStore.saveAppSessions(todayKey, todayAppSessions)
+
+            // 2. Capture, diff deletions across last 7 days, and save calls & SMS (with body) locally
+            snapshotTodayCallsAndMessages()
+            val mergedCalls = localStore.loadDay(todayKey)?.callLogs.orEmpty()
+            val mergedMsgs = localStore.loadDay(todayKey)?.messages.orEmpty()
+
+            // 3. Push lightweight live summary + availableDates + deletedCount to Firebase
+            val availableDates = localStore.getAvailableDates()
+            val deletedCount = localStore.getDeletedEventsCount()
+            firebaseHelper.syncData(
+                childName = childName,
+                currentApp = currentApp,
+                appSessions = todayAppSessions,
+                callLogs = mergedCalls,
+                messages = mergedMsgs,
+                availableDates = availableDates,
+                deletedCount = deletedCount
+            )
+        }.start()
+    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -77,36 +266,6 @@ class MonitorForegroundService : android.app.Service() {
             .build()
     }
 
-    private fun syncData() {
-        val firebaseHelper = FirebaseHelper(this)
-        val appUsageHelper = AppUsageHelper(this)
-        val callLogHelper = CallLogHelper(this)
-        val messageHelper = MessageHelper(this)
-
-        val childName = firebaseHelper.getChildName() ?: ""
-        val todayAppSessions = appUsageHelper.getTodayAppSessions()
-        val currentApp = appUsageHelper.getCurrentForegroundApp()
-
-        android.util.Log.d("MonitorService", "Syncing: ${todayAppSessions.size} apps, currentApp=${currentApp?.appName}")
-
-        // Use persisted timestamp so we don't miss calls/messages between syncs.
-        // On the very first run, default to start-of-today (midnight) so all of today's data is captured.
-        val lastSyncTimestamp = prefs.getLong(PREF_LAST_CALL_MSG_SYNC, startOfTodayMillis())
-        val callLogs = callLogHelper.getNewCallLogs(lastSyncTimestamp)
-        val messages = messageHelper.getNewMessages(lastSyncTimestamp)
-
-        android.util.Log.d("MonitorService", "Calls since last sync: ${callLogs.size}, Messages: ${messages.size}")
-
-        // Persist the sync timestamp BEFORE the async Firebase write so we don't re-upload on the next tick
-        prefs.edit().putLong(PREF_LAST_CALL_MSG_SYNC, System.currentTimeMillis()).apply()
-
-        // Sync to Firebase on a background thread
-        Thread {
-            firebaseHelper.syncData(childName, currentApp, todayAppSessions, callLogs, messages)
-        }.start()
-    }
-
-    /** Returns Unix-millis for midnight at the start of today (local time). */
     private fun startOfTodayMillis(): Long {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
@@ -119,6 +278,5 @@ class MonitorForegroundService : android.app.Service() {
     companion object {
         private const val NOTIFICATION_ID = 1
         private const val NOTIFICATION_CHANNEL_ID = "screentime_foreground"
-        private const val PREF_LAST_CALL_MSG_SYNC = "last_call_msg_sync_ts"
     }
 }

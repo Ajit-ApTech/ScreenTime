@@ -88,6 +88,17 @@
 
             </LinearLayout>
 
+            <!-- Save / Local Backup Button -->
+            <ImageButton
+                android:id="@+id/btnBackup"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_glass_pill"
+                android:src="@drawable/ic_save"
+                android:tint="@color/accent_blue"
+                android:contentDescription="Save Data Locally" />
+
             <!-- Refresh Button -->
             <ImageButton
                 android:id="@+id/btnRefresh"

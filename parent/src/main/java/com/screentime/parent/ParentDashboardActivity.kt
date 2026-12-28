@@ -25,10 +25,12 @@ import com.screentime.parent.fragments.AppUsageFragment
 import com.screentime.parent.fragments.CallLogFragment
 import com.screentime.parent.fragments.MessageFragment
 import com.screentime.parent.fragments.NotificationFragment
+import com.screentime.parent.helpers.LocalHistoryStore
 import com.screentime.parent.models.AppSession
 import com.screentime.parent.models.AppSessionEntry
 import com.screentime.parent.models.CallRecord
 import com.screentime.parent.models.ChildChipItem
+import com.screentime.parent.models.DeletedEvent
 import com.screentime.parent.models.MessageRecord
 import com.screentime.parent.models.NotificationRecord
 import java.text.SimpleDateFormat
@@ -41,6 +43,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
     private val db = FirebaseFirestore.getInstance()
     private val handler = Handler(Looper.getMainLooper())
+    private val localHistoryStore by lazy { LocalHistoryStore(this) }
 
     private var familyId: String? = null
     private var selectedChildId: String? = null
@@ -68,6 +71,9 @@ class ParentDashboardActivity : AppCompatActivity() {
     private var rawCallLogs: List<Map<*, *>> = emptyList()
     private var rawMessages: List<Map<*, *>> = emptyList()
     private var rawNotifications: List<Map<*, *>> = emptyList()
+    private var childAvailableDates: List<String> = emptyList()
+    private var childDeletedCount: Int = 0
+    private var pendingHistoryRequestId: String? = null
 
     // Last sync timestamp tracker
     private var lastSyncTime = System.currentTimeMillis()
@@ -112,6 +118,9 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         // Refresh button
         binding.btnRefresh.setOnClickListener { triggerRefresh() }
+
+        // Local Backup / Save button
+        binding.btnBackup.setOnClickListener { showLocalBackupSheet() }
 
         // Child chip RecyclerView
         binding.rvChildSelector.layoutManager = LinearLayoutManager(
@@ -366,7 +375,25 @@ class ParentDashboardActivity : AppCompatActivity() {
                     )
                 }
 
+                // Track metadata about child's local store
+                @Suppress("UNCHECKED_CAST")
+                childAvailableDates = (snapshot.get("availableDates") as? List<String>) ?: emptyList()
+                childDeletedCount = (snapshot.getLong("deletedCount") ?: 0L).toInt()
+
+                // Handle on-demand history/deleted response from the child's local store
+                val histResp = snapshot.get("historyResponse") as? Map<*, *>
+                if (histResp != null) {
+                    val respId = histResp["requestId"] as? String
+                    if (!respId.isNullOrBlank() && respId == pendingHistoryRequestId) {
+                        pendingHistoryRequestId = null
+                        handleHistoryResponse(child.id, histResp)
+                    }
+                }
+
                 lastSyncTime = System.currentTimeMillis()
+                if (localHistoryStore.isAutoSaveEnabled) {
+                    saveAllAvailableLocally(child.id, showToast = false)
+                }
                 applyDateFilter()
             }
     }
@@ -376,60 +403,33 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         val filter = selectedDateKey
         val isToday = isSelectedDateToday()
+        val localSnapshot = selectedChildId?.let { localHistoryStore.loadDay(it, filter) }
 
-        // 1. Filter app sessions matching the selected date
-        val filteredSessions = rawAppSessions.filter { s ->
+        // 1. Filter app sessions matching the selected date & merge with local archive
+        val cloudSessions = rawAppSessions.filter { s ->
             s.date == filter ||
             (s.lastUsedTimestamp > 0 && dateKeyFmt.format(Date(s.lastUsedTimestamp)) == filter) ||
             s.sessions.any { entry -> entry.startTime > 0 && dateKeyFmt.format(Date(entry.startTime)) == filter }
         }
+        val filteredSessions = mergeAppSessions(localSnapshot?.appSessions.orEmpty(), cloudSessions)
 
-        // 2. Filter call logs
-        val filteredCalls = rawCallLogs.mapNotNull { map ->
-            val timestamp = (map["timestamp"] as? Long) ?: 0L
-            val date = map["date"] as? String ?: ""
-            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
-                CallRecord(
-                    contactName = map["contactName"] as? String ?: "Unknown",
-                    phoneNumber = map["phoneNumber"] as? String ?: "",
-                    type = map["type"] as? String ?: "",
-                    durationSeconds = ((map["durationSeconds"] as? Long) ?: 0L).toInt(),
-                    timestamp = timestamp,
-                    date = date
-                )
-            } else null
-        }.sortedByDescending { it.timestamp }
+        // 2. Filter call logs & merge with local archive
+        val cloudCalls = parseCallsForDate(rawCallLogs, filter)
+        val filteredCalls = (localSnapshot?.callLogs.orEmpty() + cloudCalls)
+            .distinctBy { "${it.timestamp}_${it.phoneNumber}_${it.type}" }
+            .sortedByDescending { it.timestamp }
 
-        // 3. Filter messages
-        val filteredMessages = rawMessages.mapNotNull { map ->
-            val timestamp = (map["timestamp"] as? Long) ?: 0L
-            val date = map["date"] as? String ?: ""
-            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
-                MessageRecord(
-                    contactName = map["contactName"] as? String ?: "Unknown",
-                    phoneNumber = map["phoneNumber"] as? String ?: "",
-                    type = map["type"] as? String ?: "",
-                    messageLength = ((map["messageLength"] as? Long) ?: 0L).toInt(),
-                    timestamp = timestamp,
-                    date = date
-                )
-            } else null
-        }.sortedByDescending { it.timestamp }
+        // 3. Filter messages & merge with local archive
+        val cloudMessages = parseMessagesForDate(rawMessages, filter)
+        val filteredMessages = (localSnapshot?.messages.orEmpty() + cloudMessages)
+            .distinctBy { "${it.timestamp}_${it.phoneNumber}_${it.type}" }
+            .sortedByDescending { it.timestamp }
 
-        // 4. Filter notifications
-        val filteredNotifications = rawNotifications.mapNotNull { map ->
-            val timestamp = (map["timestamp"] as? Long) ?: 0L
-            val date = map["date"] as? String ?: ""
-            if (date == filter || (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == filter)) {
-                NotificationRecord(
-                    appName = map["appName"] as? String ?: "Unknown",
-                    title = map["title"] as? String ?: "",
-                    text = map["text"] as? String ?: "",
-                    timestamp = timestamp,
-                    date = date
-                )
-            } else null
-        }.sortedByDescending { it.timestamp }
+        // 4. Filter notifications & merge with local archive
+        val cloudNotifications = parseNotificationsForDate(rawNotifications, filter)
+        val filteredNotifications = (localSnapshot?.notifications.orEmpty() + cloudNotifications)
+            .distinctBy { "${it.timestamp}_${it.appName}_${it.title}" }
+            .sortedByDescending { it.timestamp }
 
         // KPI — Total screen time for filtered date
         val totalSecs = filteredSessions.sumOf { it.totalTimeSeconds }
@@ -457,7 +457,7 @@ class ParentDashboardActivity : AppCompatActivity() {
 
         // Live vs Historical view state
         if (!isToday) {
-            binding.tvLiveStatus.text = "Historical"
+            binding.tvLiveStatus.text = if (localSnapshot != null) "💾 Saved" else "Historical"
             binding.viewLiveDot.visibility = View.GONE
             binding.tvCurrentAppLabel.text = "Summary"
             val topApp = filteredSessions.maxByOrNull { it.totalTimeSeconds }
@@ -480,6 +480,337 @@ class ParentDashboardActivity : AppCompatActivity() {
         notificationFragment.updateNotifications(filteredNotifications)
 
         binding.btnRefresh.isEnabled = true
+    }
+
+    private fun parseCallsForDate(list: List<Map<*, *>>, dateFilter: String?): List<CallRecord> {
+        return list.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            val matches = dateFilter == null || date == dateFilter ||
+                (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == dateFilter)
+            if (matches) {
+                CallRecord(
+                    contactName = map["contactName"] as? String ?: "Unknown",
+                    phoneNumber = map["phoneNumber"] as? String ?: "",
+                    type = map["type"] as? String ?: "",
+                    durationSeconds = ((map["durationSeconds"] as? Long) ?: 0L).toInt(),
+                    timestamp = timestamp,
+                    date = date.ifBlank { if (timestamp > 0) dateKeyFmt.format(Date(timestamp)) else "" },
+                    isDeleted = (map["isDeleted"] as? Boolean) ?: false,
+                    deletedAt = (map["deletedAt"] as? Long) ?: 0L
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+    }
+
+    private fun parseMessagesForDate(list: List<Map<*, *>>, dateFilter: String?): List<MessageRecord> {
+        return list.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            val matches = dateFilter == null || date == dateFilter ||
+                (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == dateFilter)
+            if (matches) {
+                MessageRecord(
+                    contactName = map["contactName"] as? String ?: "Unknown",
+                    phoneNumber = map["phoneNumber"] as? String ?: "",
+                    type = map["type"] as? String ?: "",
+                    messageLength = ((map["messageLength"] as? Long) ?: 0L).toInt(),
+                    timestamp = timestamp,
+                    date = date.ifBlank { if (timestamp > 0) dateKeyFmt.format(Date(timestamp)) else "" },
+                    body = map["body"] as? String ?: "",
+                    isDeleted = (map["isDeleted"] as? Boolean) ?: false,
+                    deletedAt = (map["deletedAt"] as? Long) ?: 0L
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+    }
+
+    private fun parseNotificationsForDate(list: List<Map<*, *>>, dateFilter: String?): List<NotificationRecord> {
+        return list.mapNotNull { map ->
+            val timestamp = (map["timestamp"] as? Long) ?: 0L
+            val date = map["date"] as? String ?: ""
+            val matches = dateFilter == null || date == dateFilter ||
+                (timestamp > 0 && dateKeyFmt.format(Date(timestamp)) == dateFilter)
+            if (matches) {
+                NotificationRecord(
+                    appName = map["appName"] as? String ?: "Unknown",
+                    title = map["title"] as? String ?: "",
+                    text = map["text"] as? String ?: "",
+                    timestamp = timestamp,
+                    date = date.ifBlank { if (timestamp > 0) dateKeyFmt.format(Date(timestamp)) else "" },
+                    isDeleted = (map["isDeleted"] as? Boolean) ?: false,
+                    deletedAt = (map["deletedAt"] as? Long) ?: 0L,
+                    note = map["note"] as? String ?: ""
+                )
+            } else null
+        }.sortedByDescending { it.timestamp }
+    }
+
+    private fun requestHistoryFromChild(dateKey: String) {
+        val fid = familyId ?: return
+        val childId = selectedChildId ?: return
+        val reqId = "${System.currentTimeMillis()}_${dateKey}"
+        pendingHistoryRequestId = reqId
+
+        val requestMap = mapOf(
+            "requestId" to reqId,
+            "date" to dateKey,
+            "requestedAt" to System.currentTimeMillis()
+        )
+        db.collection("families").document(fid).collection("children").document(childId)
+            .update("historyRequest", requestMap)
+            .addOnSuccessListener {
+                val msg = if (dateKey == "deleted") "Requesting deleted items from child phone..."
+                else "Requesting $dateKey from child phone..."
+                android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            .addOnFailureListener { e ->
+                pendingHistoryRequestId = null
+                android.widget.Toast.makeText(this, "Request failed: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+            }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun handleHistoryResponse(childId: String, resp: Map<*, *>) {
+        val dateKey = resp["date"] as? String ?: return
+        val status = resp["status"] as? String ?: "empty"
+
+        if (dateKey == "deleted") {
+            val rawDeleted = resp["deletedEvents"] as? List<Map<*, *>> ?: emptyList()
+            val events = rawDeleted.mapNotNull { m ->
+                DeletedEvent(
+                    id = m["id"] as? String ?: "",
+                    category = m["category"] as? String ?: "",
+                    title = m["title"] as? String ?: "Unknown",
+                    detail = m["detail"] as? String ?: "",
+                    originalTimestamp = (m["originalTimestamp"] as? Long) ?: 0L,
+                    deletedAt = (m["deletedAt"] as? Long) ?: 0L,
+                    date = m["date"] as? String ?: ""
+                )
+            }
+            showDeletedItemsSheet(events)
+            return
+        }
+
+        if (status == "empty") {
+            android.widget.Toast.makeText(this, "No saved data on child phone for $dateKey", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val rawApps = resp["appSessions"] as? List<Map<*, *>> ?: emptyList()
+        val rawCalls = resp["callLogs"] as? List<Map<*, *>> ?: emptyList()
+        val rawMsgs = resp["messages"] as? List<Map<*, *>> ?: emptyList()
+        val rawNotifs = resp["notifications"] as? List<Map<*, *>> ?: emptyList()
+
+        val apps = rawApps.mapNotNull { map ->
+            val rawEntries = map["sessions"] as? List<Map<*, *>> ?: emptyList()
+            val entries = rawEntries.map { e ->
+                AppSessionEntry(
+                    startTime = (e["startTime"] as? Long) ?: 0L,
+                    endTime = (e["endTime"] as? Long) ?: 0L,
+                    durationSeconds = (e["durationSeconds"] as? Long) ?: 0L
+                )
+            }
+            AppSession(
+                appName = map["appName"] as? String ?: return@mapNotNull null,
+                packageName = map["packageName"] as? String ?: "",
+                totalTimeSeconds = (map["totalTimeSeconds"] as? Long) ?: 0L,
+                date = map["date"] as? String ?: dateKey,
+                lastUsedTimestamp = (map["lastUsedTimestamp"] as? Long) ?: 0L,
+                sessions = entries
+            )
+        }
+        val calls = parseCallsForDate(rawCalls, null)
+        val msgs = parseMessagesForDate(rawMsgs, null)
+        val notifs = parseNotificationsForDate(rawNotifs, null)
+
+        Thread {
+            localHistoryStore.saveDay(childId, dateKey, apps, calls, msgs, notifs)
+            runOnUiThread {
+                if (!isFinishing) {
+                    applyDateFilter()
+                    android.widget.Toast.makeText(this, "Fetched & saved $dateKey from child!", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun showDeletedItemsSheet(events: List<DeletedEvent>) {
+        val dialog = BottomSheetDialog(this, R.style.BottomSheetDialogTheme)
+        val view = layoutInflater.inflate(R.layout.bottom_sheet_deleted_items, null)
+        dialog.setContentView(view)
+
+        val rv = view.findViewById<RecyclerView>(R.id.bsRvDeleted)
+        val tvEmpty = view.findViewById<TextView>(R.id.bsTvNoDeleted)
+
+        if (events.isEmpty()) {
+            rv.visibility = View.GONE
+            tvEmpty.visibility = View.VISIBLE
+        } else {
+            rv.visibility = View.VISIBLE
+            tvEmpty.visibility = View.GONE
+            rv.layoutManager = LinearLayoutManager(this)
+            rv.adapter = DeletedEventsAdapter(events)
+        }
+        dialog.show()
+    }
+
+    inner class DeletedEventsAdapter(private val items: List<DeletedEvent>) :
+        RecyclerView.Adapter<DeletedEventsAdapter.VH>() {
+
+        inner class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val tv = TextView(parent.context).apply {
+                setPadding(32, 24, 32, 24)
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(parent.context, R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_app_item_ripple)
+                layoutParams = RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 16 }
+            }
+            return VH(tv)
+        }
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val e = items[position]
+            val icon = when (e.category) {
+                "call" -> "📞 DELETED CALL"
+                "sms" -> "💬 DELETED SMS"
+                "whatsapp_notification" -> "🔔 DELETED NOTIFICATION"
+                else -> "🗑 DELETED"
+            }
+            val deletedTime = if (e.deletedAt > 0) timeSdf.format(Date(e.deletedAt)) else "--"
+            holder.tv.text = "$icon • ${e.date}\n${e.title}\n${e.detail}\nDeleted at: $deletedTime"
+        }
+
+        override fun getItemCount() = items.size
+    }
+
+    private fun mergeAppSessions(local: List<AppSession>, cloud: List<AppSession>): List<AppSession> {
+        if (local.isEmpty()) return cloud
+        if (cloud.isEmpty()) return local
+        val map = LinkedHashMap<String, AppSession>()
+        local.forEach { map[it.packageName] = it }
+        for (c in cloud) {
+            val prev = map[c.packageName]
+            if (prev == null || c.totalTimeSeconds >= prev.totalTimeSeconds || c.lastUsedTimestamp > prev.lastUsedTimestamp) {
+                map[c.packageName] = c
+            }
+        }
+        return map.values.sortedByDescending { it.lastUsedTimestamp }
+    }
+
+    private fun saveTodayLocally(childId: String) {
+        val todayKey = dateKeyFmt.format(Date())
+        val apps = rawAppSessions.filter {
+            it.date == todayKey || (it.lastUsedTimestamp > 0 && dateKeyFmt.format(Date(it.lastUsedTimestamp)) == todayKey)
+        }
+        val calls = parseCallsForDate(rawCallLogs, todayKey)
+        val msgs = parseMessagesForDate(rawMessages, todayKey)
+        val notifs = parseNotificationsForDate(rawNotifications, todayKey)
+
+        Thread {
+            localHistoryStore.saveDay(childId, todayKey, apps, calls, msgs, notifs)
+            runOnUiThread {
+                if (!isFinishing) {
+                    android.widget.Toast.makeText(this, "Today's 24h data saved locally!", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun saveAllAvailableLocally(childId: String, showToast: Boolean = true) {
+        val apps = rawAppSessions.toList()
+        val calls = parseCallsForDate(rawCallLogs, null)
+        val msgs = parseMessagesForDate(rawMessages, null)
+        val notifs = parseNotificationsForDate(rawNotifications, null)
+
+        Thread {
+            val daysSaved = localHistoryStore.saveAllAvailableDays(childId, apps, calls, msgs, notifs)
+            if (showToast) {
+                runOnUiThread {
+                    if (!isFinishing) {
+                        val msg = if (daysSaved > 0) "Saved $daysSaved day(s) locally!" else "No data available to save yet"
+                        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun showLocalBackupSheet() {
+        val childId = selectedChildId
+        if (childId.isNullOrBlank()) {
+            android.widget.Toast.makeText(this, "Select a child first", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dialog = BottomSheetDialog(this, R.style.BottomSheetDialogTheme)
+        val view = layoutInflater.inflate(R.layout.bottom_sheet_local_backup, null)
+        dialog.setContentView(view)
+
+        val tvStats = view.findViewById<TextView>(R.id.bsTvBackupStats)
+        val switchAuto = view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.bsSwitchAutoSave)
+        val btnFetchChild = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.bsBtnFetchFromChild)
+        val btnViewDeleted = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.bsBtnViewDeleted)
+        val btnSaveToday = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.bsBtnSaveToday)
+        val btnSaveAll = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.bsBtnSaveAll)
+        val btnClear = view.findViewById<TextView>(R.id.bsBtnClearHistory)
+
+        btnFetchChild.text = "📥  Fetch $selectedDateKey from Child Phone"
+        btnViewDeleted.text = if (childDeletedCount > 0) {
+            "🗑  View Deleted Items ($childDeletedCount)"
+        } else {
+            "🗑  View Deleted Items (Calls / SMS / Alerts)"
+        }
+
+        fun refreshStats() {
+            val stats = localHistoryStore.getStats(childId)
+            val kb = maxOf(1L, stats.totalBytes / 1024L)
+            val sizeText = if (stats.totalBytes == 0L) "0 KB" else "$kb KB"
+            val childDatesInfo = if (childAvailableDates.isNotEmpty()) {
+                " • ${childAvailableDates.size} on child"
+            } else ""
+            tvStats.text = "${stats.daysCount} day(s) saved locally • $sizeText$childDatesInfo"
+        }
+
+        refreshStats()
+        switchAuto.isChecked = localHistoryStore.isAutoSaveEnabled
+        switchAuto.setOnCheckedChangeListener { _, isChecked ->
+            localHistoryStore.isAutoSaveEnabled = isChecked
+        }
+
+        btnFetchChild.setOnClickListener {
+            dialog.dismiss()
+            requestHistoryFromChild(selectedDateKey)
+        }
+
+        btnViewDeleted.setOnClickListener {
+            dialog.dismiss()
+            requestHistoryFromChild("deleted")
+        }
+
+        btnSaveToday.setOnClickListener {
+            saveTodayLocally(childId)
+            handler.postDelayed({ refreshStats() }, 300)
+        }
+
+        btnSaveAll.setOnClickListener {
+            saveAllAvailableLocally(childId, showToast = true)
+            handler.postDelayed({ refreshStats() }, 300)
+        }
+
+        btnClear.setOnClickListener {
+            localHistoryStore.clearChildHistory(childId)
+            refreshStats()
+            applyDateFilter()
+            android.widget.Toast.makeText(this, "Local history cleared", android.widget.Toast.LENGTH_SHORT).show()
+        }
+
+        dialog.show()
     }
 
     private fun triggerRefresh() {

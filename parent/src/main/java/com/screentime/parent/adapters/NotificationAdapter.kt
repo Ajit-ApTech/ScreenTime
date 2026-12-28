@@ -5,6 +5,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.screentime.parent.R
 import com.screentime.parent.models.NotificationRecord
@@ -35,11 +36,25 @@ class NotificationAdapter(
 
     override fun onBindViewHolder(holder: NotificationViewHolder, position: Int) {
         val notification = items[position]
-        
-        holder.tvAppName.text = notification.appName
+
+        holder.tvAppName.text = if (notification.isDeleted) {
+            "${notification.appName} • DELETED"
+        } else {
+            notification.appName
+        }
+        holder.tvAppName.setTextColor(
+            ContextCompat.getColor(
+                context,
+                if (notification.isDeleted) R.color.status_red else R.color.text_secondary
+            )
+        )
         holder.tvTime.text = if (notification.timestamp > 0) timeSdf.format(Date(notification.timestamp)) else "--"
         holder.tvTitle.text = notification.title.ifBlank { "No Title" }
-        holder.tvText.text = notification.text.ifBlank { "No Content" }
+        holder.tvText.text = if (notification.isDeleted && notification.note.isNotBlank()) {
+            "${notification.text}\n(${notification.note})"
+        } else {
+            notification.text.ifBlank { "No Content" }
+        }
     }
 
     override fun getItemCount(): Int = items.size

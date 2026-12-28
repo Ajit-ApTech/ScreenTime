@@ -16,26 +16,26 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
+            android:layout_marginTop="24dp"
             android:text="@string/app_name"
             android:textColor="@color/blue_500"
-            android:textSize="32sp"
+            android:textSize="30sp"
             android:textStyle="bold"
             tools:ignore="HardcodedText" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Setup"
+            android:layout_marginTop="6dp"
+            android:text="Child Device Setup"
             android:textColor="@color/white"
-            android:textSize="16sp"
+            android:textSize="15sp"
             tools:ignore="HardcodedText" />
 
         <com.google.android.material.textfield.TextInputLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
+            android:layout_marginTop="20dp"
             android:hint="@string/enter_your_name"
             app:boxBackgroundMode="outline"
             app:boxStrokeColor="@color/blue_500"
@@ -54,10 +54,10 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Permissions"
+            android:layout_marginTop="20dp"
+            android:text="Required Permissions"
             android:textColor="@color/white"
-            android:textSize="16sp"
+            android:textSize="15sp"
             android:textStyle="bold"
             tools:ignore="HardcodedText" />
 
@@ -65,10 +65,10 @@
             android:id="@+id/btnAppUsage"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="12dp"
             android:backgroundTint="@color/white"
             android:gravity="start|center_vertical"
-            android:padding="16dp"
+            android:padding="14dp"
             android:text="@string/permission_app_usage"
             android:textColor="@color/black"
             app:icon="@drawable/ic_usage"
@@ -81,7 +81,7 @@
             android:layout_marginTop="8dp"
             android:backgroundTint="@color/white"
             android:gravity="start|center_vertical"
-            android:padding="16dp"
+            android:padding="14dp"
             android:text="@string/permission_call_log"
             android:textColor="@color/black"
             app:icon="@drawable/ic_call"
@@ -94,7 +94,7 @@
             android:layout_marginTop="8dp"
             android:backgroundTint="@color/white"
             android:gravity="start|center_vertical"
-            android:padding="16dp"
+            android:padding="14dp"
             android:text="@string/permission_contacts"
             android:textColor="@color/black"
             app:icon="@drawable/ic_contacts"
@@ -107,7 +107,7 @@
             android:layout_marginTop="8dp"
             android:backgroundTint="@color/white"
             android:gravity="start|center_vertical"
-            android:padding="16dp"
+            android:padding="14dp"
             android:text="@string/permission_sms"
             android:textColor="@color/black"
             app:icon="@drawable/ic_sms"
@@ -116,24 +116,70 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginTop="24dp"
-            android:layout_marginBottom="24dp"
+            android:layout_marginTop="18dp"
+            android:layout_marginBottom="14dp"
             android:background="@color/white"
             android:alpha="0.2" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Samsung &amp; Reliability Setup"
+            android:textColor="@color/white"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            tools:ignore="HardcodedText" />
+
+        <Button
+            android:id="@+id/btnPostNotifications"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:backgroundTint="@color/white"
+            android:gravity="start|center_vertical"
+            android:padding="14dp"
+            android:text="Allow App Notifications"
+            android:textColor="@color/black"
+            tools:ignore="HardcodedText" />
+
+        <Button
+            android:id="@+id/btnBatteryOptimization"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="@color/white"
+            android:gravity="start|center_vertical"
+            android:padding="14dp"
+            android:text="Set Battery to Unrestricted"
+            android:textColor="@color/black"
+            tools:ignore="HardcodedText" />
 
         <Button
             android:id="@+id/btnNotificationAccess"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:layout_marginBottom="16dp"
             android:backgroundTint="@color/white"
             android:gravity="start|center_vertical"
-            android:padding="16dp"
-            android:text="Allow Notification Access (Optional)"
+            android:padding="14dp"
+            android:text="Allow Notification Access"
             android:textColor="@color/black"
             app:icon="@drawable/ic_notifications"
-            app:iconGravity="end" />
+            app:iconGravity="end"
+            tools:ignore="HardcodedText" />
+
+        <Button
+            android:id="@+id/btnUnlockRestricted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="18dp"
+            android:backgroundTint="#252B3B"
+            android:gravity="start|center_vertical"
+            android:padding="14dp"
+            android:text="Unlock Restricted Settings (App Info)"
+            android:textColor="@color/white"
+            tools:ignore="HardcodedText" />
 
         <Button
             android:id="@+id/btnGetStarted"

@@ -9,16 +9,8 @@ import java.util.*
 class CallLogHelper(private val context: Context) {
 
     private val contactResolver = ContactResolver(context)
+    private val dateKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
 
-    /**
-     * Fetches ALL calls that happened today (since midnight).
-     * We always fetch from midnight rather than from the last sync timestamp,
-     * so we never miss a call that happened between two sync cycles.
-     * Deduplication against Firebase is handled server-side via a timestamp+number key.
-     *
-     * The [lastSyncTimestamp] parameter is kept for API compatibility but is no longer
-     * used as the query filter — today's midnight is always used instead.
-     */
     fun getNewCallLogs(lastSyncTimestamp: Long): List<CallRecord> {
         return getTodayCallLogs()
     }
@@ -27,11 +19,16 @@ class CallLogHelper(private val context: Context) {
      * Fetches ALL calls from today (since midnight local time).
      */
     fun getTodayCallLogs(): List<CallRecord> {
-        val callRecords = mutableListOf<CallRecord>()
-        val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-        val startOfToday = startOfTodayMillis()
+        return getCallLogsForDateRange(startOfTodayMillis(), System.currentTimeMillis() + 60_000L)
+            ?: emptyList()
+    }
 
-        android.util.Log.d("CallLogHelper", "Fetching ALL calls from $startOfToday (today's midnight)")
+    /**
+     * Fetches calls in [startMillis, endMillis].
+     * Returns null if permission is missing or query failed (so deletion diffing can safely skip).
+     */
+    fun getCallLogsForDateRange(startMillis: Long, endMillis: Long): List<CallRecord>? {
+        val callRecords = mutableListOf<CallRecord>()
 
         val projection = arrayOf(
             CallLog.Calls._ID,
@@ -42,50 +39,54 @@ class CallLogHelper(private val context: Context) {
             CallLog.Calls.DATE
         )
 
-        val cursor = context.contentResolver.query(
-            CallLog.Calls.CONTENT_URI,
-            projection,
-            "${CallLog.Calls.DATE} >= ?",
-            arrayOf(startOfToday.toString()),
-            "${CallLog.Calls.DATE} DESC"
-        )
+        return try {
+            val cursor = context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                "${CallLog.Calls.DATE} >= ? AND ${CallLog.Calls.DATE} <= ?",
+                arrayOf(startMillis.toString(), endMillis.toString()),
+                "${CallLog.Calls.DATE} DESC"
+            ) ?: return null
 
-        cursor?.use {
-            val numberIdx   = it.getColumnIndex(CallLog.Calls.NUMBER)
-            val typeIdx     = it.getColumnIndex(CallLog.Calls.TYPE)
-            val durationIdx = it.getColumnIndex(CallLog.Calls.DURATION)
-            val dateIdx     = it.getColumnIndex(CallLog.Calls.DATE)
+            cursor.use {
+                val numberIdx   = it.getColumnIndex(CallLog.Calls.NUMBER)
+                val typeIdx     = it.getColumnIndex(CallLog.Calls.TYPE)
+                val durationIdx = it.getColumnIndex(CallLog.Calls.DURATION)
+                val dateIdx     = it.getColumnIndex(CallLog.Calls.DATE)
 
-            while (it.moveToNext()) {
-                val phoneNumber = it.getString(numberIdx) ?: ""
-                val contactName = contactResolver.resolveContactName(phoneNumber)
-                val typeInt     = it.getInt(typeIdx)
-                val duration    = it.getInt(durationIdx)
-                val timestamp   = it.getLong(dateIdx)
+                while (it.moveToNext()) {
+                    val phoneNumber = it.getString(numberIdx) ?: ""
+                    val contactName = contactResolver.resolveContactName(phoneNumber)
+                    val typeInt     = it.getInt(typeIdx)
+                    val duration    = it.getInt(durationIdx)
+                    val timestamp   = it.getLong(dateIdx)
+                    val dateKey     = dateKeyFmt.format(Date(timestamp))
 
-                val type = when (typeInt) {
-                    CallLog.Calls.INCOMING_TYPE -> "incoming"
-                    CallLog.Calls.OUTGOING_TYPE -> "outgoing"
-                    CallLog.Calls.MISSED_TYPE   -> "missed"
-                    CallLog.Calls.VOICEMAIL_TYPE -> "voicemail"
-                    else                        -> "unknown"
-                }
+                    val type = when (typeInt) {
+                        CallLog.Calls.INCOMING_TYPE  -> "incoming"
+                        CallLog.Calls.OUTGOING_TYPE  -> "outgoing"
+                        CallLog.Calls.MISSED_TYPE    -> "missed"
+                        CallLog.Calls.VOICEMAIL_TYPE -> "voicemail"
+                        else                         -> "unknown"
+                    }
 
-                callRecords.add(
-                    CallRecord(
-                        contactName     = contactName,
-                        phoneNumber     = phoneNumber,
-                        type            = type,
-                        durationSeconds = duration,
-                        timestamp       = timestamp,
-                        date            = todayDate
+                    callRecords.add(
+                        CallRecord(
+                            contactName     = contactName,
+                            phoneNumber     = phoneNumber,
+                            type            = type,
+                            durationSeconds = duration,
+                            timestamp       = timestamp,
+                            date            = dateKey
+                        )
                     )
-                )
+                }
             }
+            callRecords
+        } catch (e: Exception) {
+            android.util.Log.e("CallLogHelper", "Failed to query call log: ${e.message}")
+            null
         }
-
-        android.util.Log.d("CallLogHelper", "Found ${callRecords.size} calls today")
-        return callRecords
     }
 
     private fun startOfTodayMillis(): Long {

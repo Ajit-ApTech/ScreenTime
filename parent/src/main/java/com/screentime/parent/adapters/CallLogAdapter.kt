@@ -18,7 +18,6 @@ class CallLogAdapter(
     callLogs: List<CallRecord> = emptyList()
 ) : RecyclerView.Adapter<CallLogAdapter.CallLogViewHolder>() {
 
-    // Internal mutable copy — avoids UnsupportedOperationException
     private val items: MutableList<CallRecord> = callLogs.toMutableList()
     private val timeSdf = SimpleDateFormat("h:mm a", Locale.getDefault())
 
@@ -39,27 +38,36 @@ class CallLogAdapter(
     override fun onBindViewHolder(holder: CallLogViewHolder, position: Int) {
         val call = items[position]
 
-        // Reuse ic_call drawable, just tint it based on call type
         holder.ivCallType.setImageResource(R.drawable.ic_call)
 
-        val (iconColor, typeText, durationText, badgeBg) = when (call.type.lowercase()) {
-            "incoming" -> listOf(R.color.blue_500,   "Incoming", formatDuration(call.durationSeconds), R.drawable.bg_pill_neutral)
-            "outgoing" -> listOf(R.color.green_500,  "Outgoing", formatDuration(call.durationSeconds), R.drawable.bg_pill_green)
-            "missed"   -> listOf(R.color.status_red, "Missed",   "0s", R.drawable.bg_pill_red)
-            else       -> listOf(R.color.text_secondary, call.type, "0s", R.drawable.bg_pill_neutral)
+        val (iconColor, typeText, durationText, badgeBg) = if (call.isDeleted) {
+            listOf(R.color.status_red, "DELETED", formatDuration(call.durationSeconds), R.drawable.bg_pill_red)
+        } else {
+            when (call.type.lowercase()) {
+                "incoming"        -> listOf(R.color.blue_500,   "Incoming",  formatDuration(call.durationSeconds), R.drawable.bg_pill_neutral)
+                "outgoing"        -> listOf(R.color.green_500,  "Outgoing",  formatDuration(call.durationSeconds), R.drawable.bg_pill_green)
+                "missed"          -> listOf(R.color.status_red, "Missed",    "0s", R.drawable.bg_pill_red)
+                "whatsapp_voice"  -> listOf(R.color.green_500,  "WA Voice",  formatDuration(call.durationSeconds), R.drawable.bg_pill_green)
+                "whatsapp_video"  -> listOf(R.color.blue_500,   "WA Video",  formatDuration(call.durationSeconds), R.drawable.bg_pill_neutral)
+                "whatsapp_missed" -> listOf(R.color.status_red, "WA Missed", "0s", R.drawable.bg_pill_red)
+                else              -> listOf(R.color.text_secondary, call.type, "0s", R.drawable.bg_pill_neutral)
+            }
         }
 
         holder.ivCallType.setColorFilter(ContextCompat.getColor(context, iconColor as Int))
-        holder.tvContactName.text = if (call.contactName.isNotBlank() && call.contactName != "Unknown") {
-            call.contactName
-        } else {
-            call.phoneNumber
-        }
-        
+        val hasSavedName = call.contactName.isNotBlank() &&
+            call.contactName != "Unknown" &&
+            call.contactName != call.phoneNumber
+        val timeStr = if (call.timestamp > 0) timeSdf.format(Date(call.timestamp)) else "--"
+
+        holder.tvContactName.text = if (hasSavedName) call.contactName else call.phoneNumber.ifBlank { "Unknown" }
         holder.tvCallType.text = typeText as String
         holder.tvCallType.setBackgroundResource(badgeBg as Int)
-        
-        holder.tvTime.text = if (call.timestamp > 0) timeSdf.format(Date(call.timestamp)) else "--"
+        holder.tvTime.text = if (hasSavedName && call.phoneNumber.isNotBlank()) {
+            "${call.phoneNumber} • $timeStr"
+        } else {
+            timeStr
+        }
         holder.tvDuration.text = durationText as String
     }
 

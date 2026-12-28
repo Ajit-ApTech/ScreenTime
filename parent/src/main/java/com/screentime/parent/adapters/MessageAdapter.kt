@@ -18,7 +18,6 @@ class MessageAdapter(
     messages: List<MessageRecord> = emptyList()
 ) : RecyclerView.Adapter<MessageAdapter.MessageViewHolder>() {
 
-    // Internal mutable copy — avoids UnsupportedOperationException
     private val items: MutableList<MessageRecord> = messages.toMutableList()
     private val timeSdf = SimpleDateFormat("h:mm a", Locale.getDefault())
 
@@ -28,6 +27,7 @@ class MessageAdapter(
         val tvMessageType: TextView = itemView.findViewById(R.id.tvMessageType)
         val tvTime: TextView = itemView.findViewById(R.id.tvTime)
         val tvMessageLength: TextView = itemView.findViewById(R.id.tvMessageLength)
+        val tvMessageBody: TextView = itemView.findViewById(R.id.tvMessageBody)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MessageViewHolder {
@@ -39,33 +39,38 @@ class MessageAdapter(
     override fun onBindViewHolder(holder: MessageViewHolder, position: Int) {
         val message = items[position]
 
-        // Set icon based on message type
-        val (iconColor, typeText, badgeBg) = when (message.type.lowercase()) {
-            "received" -> {
-                holder.ivMessageIcon.setColorFilter(ContextCompat.getColor(context, R.color.blue_500))
-                listOf(R.color.blue_500, "Received", R.drawable.bg_pill_neutral)
-            }
-            "sent" -> {
-                holder.ivMessageIcon.setColorFilter(ContextCompat.getColor(context, R.color.green_500))
-                listOf(R.color.green_500, "Sent", R.drawable.bg_pill_green)
-            }
-            else -> {
-                holder.ivMessageIcon.setColorFilter(ContextCompat.getColor(context, R.color.text_tertiary))
-                listOf(R.color.text_tertiary, "Unknown", R.drawable.bg_pill_neutral)
+        val (iconColor, typeText, badgeBg) = if (message.isDeleted) {
+            Triple(R.color.status_red, "DELETED", R.drawable.bg_pill_red)
+        } else {
+            when (message.type.lowercase()) {
+                "received" -> Triple(R.color.blue_500, "Received", R.drawable.bg_pill_neutral)
+                "sent" -> Triple(R.color.green_500, "Sent", R.drawable.bg_pill_green)
+                else -> Triple(R.color.text_tertiary, "Unknown", R.drawable.bg_pill_neutral)
             }
         }
 
-        holder.tvContactName.text = if (message.contactName.isNotBlank() && message.contactName != "Unknown") {
-            message.contactName
+        holder.ivMessageIcon.setColorFilter(ContextCompat.getColor(context, iconColor))
+        val hasSavedName = message.contactName.isNotBlank() &&
+            message.contactName != "Unknown" &&
+            message.contactName != message.phoneNumber
+        val timeStr = if (message.timestamp > 0) timeSdf.format(Date(message.timestamp)) else "--"
+
+        holder.tvContactName.text = if (hasSavedName) message.contactName else message.phoneNumber.ifBlank { "Unknown" }
+        holder.tvMessageType.text = typeText
+        holder.tvMessageType.setBackgroundResource(badgeBg)
+        holder.tvTime.text = if (hasSavedName && message.phoneNumber.isNotBlank()) {
+            "${message.phoneNumber} • $timeStr"
         } else {
-            message.phoneNumber
+            timeStr
         }
-        
-        holder.tvMessageType.text = typeText as String
-        holder.tvMessageType.setBackgroundResource(badgeBg as Int)
-        
-        holder.tvTime.text = if (message.timestamp > 0) timeSdf.format(Date(message.timestamp)) else "--"
         holder.tvMessageLength.text = "${message.messageLength} chars"
+
+        if (message.body.isNotBlank()) {
+            holder.tvMessageBody.visibility = View.VISIBLE
+            holder.tvMessageBody.text = message.body
+        } else {
+            holder.tvMessageBody.visibility = View.GONE
+        }
     }
 
     override fun getItemCount(): Int = items.size

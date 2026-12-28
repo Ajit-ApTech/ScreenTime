@@ -84,10 +84,14 @@ class HomeActivity : AppCompatActivity() {
 
     private fun startMonitoringService() {
         val serviceIntent = Intent(this, MonitorForegroundService::class.java)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("HomeActivity", "Failed to start MonitorForegroundService: ${e.message}")
         }
     }
 
